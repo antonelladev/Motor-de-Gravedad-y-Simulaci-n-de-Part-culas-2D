@@ -1,0 +1,206 @@
+#include <iostream>
+#include <vector>
+#include <cmath>
+#include <thread>
+#include <chrono>
+#include <memory>
+#include <random>
+#include <string>
+
+// --- ESTRUCTURA MATEMÁTICA: VECTOR 2D ---
+struct Vector2D {
+    double x;
+    double y;
+
+    Vector2D(double x = 0.0, double y = 0.0) : x(x), y(y) {}
+
+    Vector2D operator+(const Vector2D& other) const { return {x + other.x, y + other.y}; }
+    Vector2D operator-(const Vector2D& other) const { return {x - other.x, y - other.y}; }
+    Vector2D operator*(double scalar) const { return {x * scalar, y * scalar}; }
+    
+    Vector2D& operator+=(const Vector2D& other) { x += other.x; y += other.y; return *this; }
+
+    double magnitude() const { return std::sqrt(x * x + y * y); }
+    
+    Vector2D normalized() const {
+        double mag = magnitude();
+        if (mag == 0) return {0, 0};
+        return {x / mag, y / mag};
+    }
+};
+
+// --- CLASE BASE: CUERPO ESPACIAL ---
+class SpaceBody {
+protected:
+    Vector2D position;
+    double mass;
+    char symbol;
+
+public:
+    SpaceBody(Vector2D pos, double m, char sym) : position(pos), mass(m), symbol(sym) {}
+    virtual ~SpaceBody() = default;
+
+    Vector2D getPosition() const { return position; }
+    double getMass() const { return mass; }
+    char getSymbol() const { return symbol; }
+
+    virtual void update(double dt) = 0;
+};
+
+// --- CLASE: PARTÍCULA (Hereda de SpaceBody) ---
+class Particle : public SpaceBody {
+private:
+    Vector2D velocity;
+    Vector2D acceleration;
+
+public:
+    Particle(Vector2D pos, Vector2D vel, double m, char sym) 
+        : SpaceBody(pos, m, sym), velocity(vel), acceleration(0, 0) {}
+
+    void applyForce(const Vector2D& force) {
+        // F = m * a  ->  a = F / m
+        acceleration += force * (1.0 / mass);
+    }
+
+    void update(double dt) override {
+        // Integración de Euler básica para física de videojuegos
+        velocity += acceleration * dt;
+        position += velocity * dt;
+        
+        // Reiniciar aceleración en cada frame
+        acceleration = Vector2D(0, 0);
+    }
+};
+
+// --- CLASE: AGUJERO NEGRO (Cuerpo Estático) ---
+class BlackHole : public SpaceBody {
+public:
+    BlackHole(Vector2D pos, double m) : SpaceBody(pos, m, 'X') {}
+    
+    void update(double dt) override {
+        // Los agujeros negros masivos se quedan fijos en nuestra simulación
+    }
+};
+
+// --- CLASE DEL MOTOR DE SIMULACIÓN ---
+class PhysicsEngine {
+private:
+    int width;
+    int height;
+    std::shared_ptr<BlackHole> centralMass;
+    std::vector<std::unique_ptr<Particle>> particles;
+    const double G = 6.674; // Constante gravitacional escalada para la simulación
+
+public:
+    PhysicsEngine(int w, int h) : width(w), height(h) {
+        // Colocar el agujero negro en el centro de la pantalla
+        centralMass = std::make_shared<BlackHole>(Vector2D(w / 2.0, h / 2.0), 500.0);
+        generateRandomParticles(15);
+    }
+
+    void generateRandomParticles(int count) {
+        std::random_device rd;
+        std::mt19937 gen(rd());
+        std::uniform_real_distribution<double> posX(2.0, width - 2.0);
+        std::uniform_real_distribution<double> posY(2.0, height - 2.0);
+        std::uniform_real_distribution<double> vel(-4.0, 4.0);
+
+        for (int i = 0; i < count; ++i) {
+            Vector2D pos(posX(gen), posY(gen));
+            
+            // Asegurar que no aparezcan justo encima del agujero negro
+            if ((pos - centralMass->getPosition()).magnitude() < 3.0) continue;
+
+            // Velocidad inicial para intentar orbitar
+            Vector2D velVec(vel(gen), vel(gen)); 
+            
+            particles.push_back(std::make_unique<Particle>(pos, velVec, 1.0, '*'));
+        }
+    }
+
+    void step(double dt) {
+        // Calcular fuerzas gravitatorias atractivas
+        for (auto& p : particles) {
+            Vector2D direction = centralMass->getPosition() - p->getPosition();
+            double distance = direction.magnitude();
+
+            // Evitar división por cero o fuerzas infinitas si se acercan demasiado
+            if (distance < 1.5) continue; 
+
+            // Ley de Gravitación Universal: F = G * (m1 * m2) / r^2
+            double forceMagnitude = (G * centralMass->getMass() * p->getMass()) / (distance * distance);
+            Vector2D force = direction.normalized() * forceMagnitude;
+
+            p->applyForce(force);
+        }
+
+        // Actualizar posiciones de todas las partículas
+        for (auto& p : particles) {
+            p->update(dt);
+        }
+    }
+
+    void render() const {
+        // Crear un búfer de pantalla limpio
+        std::vector<std::string> buffer(height, std::string(width, ' '));
+
+        // Dibujar los límites del espacio simulado
+        for (int x = 0; x < width; ++x) { buffer[0][x] = '-'; buffer[height - 1][x] = '-'; }
+        for (int y = 0; y < height; ++y) { buffer[y][0] = '|'; buffer[y][width - 1] = '|'; }
+
+        // Dibujar el Agujero Negro
+        int bhX = static_cast<int>(centralMass->getPosition().x);
+        int bhY = static_cast<int>(centralMass->getPosition().y);
+        if (bhX > 0 && bhX < width - 1 && bhY > 0 && bhY < height - 1) {
+            buffer[bhY][bhX] = centralMass->getSymbol();
+        }
+
+        // Dibujar partículas activas
+        for (const auto& p : particles) {
+            int pX = static_cast<int>(p->getPosition().x);
+            int pY = static_cast<int>(p->getPosition().y);
+
+            // Verificar si la partícula sigue dentro del rango visible de la pantalla
+            if (pX > 0 && pX < width - 1 && pY > 0 && pY < height - 1) {
+                buffer[pY][pX] = p->getSymbol();
+            }
+        }
+
+        // Imprimir el búfer en la terminal de golpe (reduce parpadeos)
+        std::string output = "";
+        for (const auto& row : buffer) {
+            output += row + "\n";
+        }
+        // Secuencia ANSI para mover el cursor al inicio superior de la pantalla de comandos
+        std::cout << "\033[H" << output;
+    }
+};
+
+// --- BUCLE DE SIMULACIÓN PRINCIPAL ---
+int main() {
+    // Limpiar pantalla al inicio
+    std::cout << "\033[2J\033[H";
+    
+    // Dimensiones del espacio de simulación para la terminal
+    const int SCREEN_WIDTH = 60;
+    const int SCREEN_HEIGHT = 22;
+    
+    PhysicsEngine engine(SCREEN_WIDTH, SCREEN_HEIGHT);
+    
+    double deltaTime = 0.1; // Paso del tiempo en cada ciclo física
+
+    std::cout << "Iniciando Simulación Gravitacional de Partículas..." << std::endl;
+    std::this_thread::sleep_for(std::chrono::seconds(1));
+
+    // Ejecutar durante 300 frames (~30 segundos de simulación)
+    for (int frame = 0; frame < 300; ++frame) {
+        engine.step(deltaTime);
+        engine.render();
+        
+        // Controlar la velocidad de actualización de la pantalla (~30 FPS)
+        std::this_thread::sleep_for(std::chrono::milliseconds(33));
+    }
+
+    std::cout << "\nSimulación finalizada con éxito.\n";
+    return 0;
+}
